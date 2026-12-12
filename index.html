@@ -142,7 +142,7 @@
     </div>
     <ul class="items" id="items"></ul>
     <div class="foot">
-      <span class="hint" style="margin:0">Everything saves automatically &middot; #18 and #20 update from their trackers.</span>
+      <span class="hint" style="margin:0"><span class="sync">Saved on this device only</span> &middot; #18 and #20 update from their trackers.</span>
     </div>
   </section>
 
@@ -169,7 +169,7 @@
     <div class="sec-label"><span>Ideas</span><span class="ln"></span><button class="restore hidden" id="restoreBtn"></button></div>
     <div class="chips" id="chips"></div>
     <div class="foot">
-      <span class="hint" style="margin:0">Saved automatically.</span>
+      <span class="hint sync" style="margin:0">Saved on this device only</span>
       <button class="reset" id="actReset">Clear logged</button>
     </div>
   </section>
@@ -198,7 +198,7 @@
     </div>
     <div class="grid" id="grid"></div>
     <div class="foot">
-      <span class="hint" style="margin:0"><span class="new" style="vertical-align:middle">NEW</span> marks 2025–26 additions.</span>
+      <span class="hint" style="margin:0"><span class="new" style="vertical-align:middle">NEW</span> marks 2025–26 additions &middot; <span class="sync">Saved on this device only</span></span>
       <button class="reset" id="champReset">Clear all</button>
     </div>
   </section>
@@ -210,8 +210,70 @@
 const $=id=>document.getElementById(id);
 function toast(m){const t=$("toast");t.textContent=m;t.classList.add("show");clearTimeout(t._t);t._t=setTimeout(()=>t.classList.remove("show"),1700);}
 function esc(s){return s.replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));}
-const sg=async(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v));}catch(e){toast("Couldn't save");console.error(e);}};
-const gg=async(k,fb)=>{try{const r=localStorage.getItem(k);return r!=null?JSON.parse(r):fb;}catch(e){return fb;}};
+/* ---------- storage: this device + cloud copy ---------- */
+// Every change is written to localStorage and, when a sync key is present, to a small
+// Cloudflare Worker (sync-worker/). The key comes from the link (#k=...) and is not in this file.
+const SYNC_URL="https://fbf-sync.kyledemes.workers.dev";
+const ls={get(k){try{return localStorage.getItem(k);}catch(e){return null;}},
+          set(k,v){try{localStorage.setItem(k,v);return true;}catch(e){return false;}}};
+let syncKey="";
+try{syncKey=decodeURIComponent((location.hash.match(/[#&]k=([^&]+)/)||[])[1]||"")||ls.get("fbf:key")||"";}catch(e){}
+if(syncKey)ls.set("fbf:key",syncKey);
+let dirty=ls.get("fbf:dirty")==="1",rev=0,pushT=null,fresh=false;
+function setStatus(t){document.querySelectorAll(".sync").forEach(e=>e.textContent=t);}
+const sg=async(k,v)=>{const ok=ls.set(k,JSON.stringify(v));if(!ok&&!syncKey)toast("Couldn't save");queuePush();};
+const gg=async(k,fb)=>{try{const r=ls.get(k);return r!=null?JSON.parse(r):fb;}catch(e){return fb;}};
+function snapshot(){return{v:1,ts:Date.now(),done:[...manualDone],acts,hidden:[...hidden],champs:[...tried]};}
+function storeLocal(){ls.set("fbf:done",JSON.stringify([...manualDone]));ls.set("fbf:acts",JSON.stringify(acts));
+  ls.set("fbf:acts-hidden",JSON.stringify([...hidden]));ls.set("fbf:champs",JSON.stringify([...tried]));}
+function rerender(){renderItems();updateMaster();renderLog();updateActs();renderChips();updateChamps();renderGrid();}
+function adopt(r){
+  if(Array.isArray(r.done))manualDone=new Set(r.done);
+  if(Array.isArray(r.acts))acts=r.acts;
+  if(Array.isArray(r.hidden))hidden=new Set(r.hidden);
+  if(Array.isArray(r.champs))tried=new Set(r.champs);
+  storeLocal();rerender();
+}
+function union(r){
+  (r.done||[]).forEach(x=>manualDone.add(x));
+  (r.hidden||[]).forEach(x=>hidden.add(x));
+  (r.champs||[]).forEach(x=>tried.add(x));
+  const have=new Set(acts.map(a=>a.id));
+  (r.acts||[]).forEach(a=>{if(a&&!have.has(a.id))acts.push(a);});
+  acts.sort((a,b)=>String(a.id)<String(b.id)?-1:1);
+  storeLocal();rerender();
+}
+function queuePush(){
+  if(!syncKey)return;
+  dirty=true;rev++;ls.set("fbf:dirty","1");setStatus("Saving\u2026");
+  clearTimeout(pushT);pushT=setTimeout(push,500);
+}
+async function push(keepalive){
+  clearTimeout(pushT);
+  if(!syncKey||!dirty)return;
+  const sent=rev,snap=snapshot();
+  try{
+    const r=await fetch(SYNC_URL,{method:"PUT",keepalive:!!keepalive,
+      headers:{Authorization:"Bearer "+syncKey,"Content-Type":"application/json"},body:JSON.stringify(snap)});
+    if(r.status===401){setStatus("Sync key not accepted \u00b7 saved on this device only");return;}
+    if(!r.ok)throw new Error(r.status);
+    ls.set("fbf:synced",String(snap.ts));
+    if(sent===rev){dirty=false;ls.set("fbf:dirty","0");setStatus("Saved to the cloud \u2713");}
+  }catch(e){setStatus("Offline \u00b7 saved on this device, will retry");clearTimeout(pushT);pushT=setTimeout(push,15000);}
+}
+async function pull(){
+  if(!syncKey)return;
+  try{
+    const r=await fetch(SYNC_URL,{headers:{Authorization:"Bearer "+syncKey},cache:"no-store"});
+    if(r.status===401){setStatus("Sync key not accepted \u00b7 saved on this device only");return;}
+    if(!r.ok)throw new Error(r.status);
+    const remote=await r.json(),last=ls.get("fbf:synced");
+    if(!remote){dirty=true;return push();}
+    if(!dirty&&(last||fresh)){adopt(remote);ls.set("fbf:synced",String(remote.ts));setStatus("Saved to the cloud \u2713");return;}
+    if(!(last&&String(remote.ts)===last))union(remote);   // both sides changed, or first sync on this device: keep everything
+    dirty=true;return push();
+  }catch(e){setStatus("Offline \u00b7 saved on this device");}
+}
 
 /* ---------- master list ---------- */
 const DEFAULT_DONE=[1,2,6,7,14,15,19,22,23,26,30,31,37];
@@ -426,6 +488,7 @@ function show(name){
   acts=await gg("fbf:acts",[]);
   hidden=new Set(await gg("fbf:acts-hidden",[]));
   tried=new Set(await gg("fbf:champs",[]));
+  fresh=savedDone===null&&!acts.length&&!tried.size;
 
   $("addBtn").onclick=addAct;
   $("actText").addEventListener("keydown",e=>{if(e.key==="Enter")addAct();});
@@ -440,6 +503,14 @@ function show(name){
   renderLog();updateActs();renderChips();
   updateChamps();renderGrid();
   show("home");
+
+  if(syncKey){
+    setStatus("Loading\u2026");
+    await pull();
+    document.addEventListener("visibilitychange",()=>{if(document.hidden)push(true);else if(!dirty)pull();});
+    window.addEventListener("pagehide",()=>push(true));
+    window.addEventListener("online",()=>dirty?push():pull());
+  }
 })();
 </script>
 </body>

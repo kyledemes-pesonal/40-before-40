@@ -1,0 +1,9 @@
+name = "fbf-sync"
+main = "worker.js"
+compatibility_date = "2026-11-01"
+account_id = "93b8cc7e417389eb8e1a6f4ec1df4102"
+workers_dev = true
+
+[[kv_namespaces]]
+binding = "TRACKER"
+id = "1193196e8d0c4472b69dcb4a4778ce7a"
